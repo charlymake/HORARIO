@@ -229,6 +229,19 @@
   .payroll-row .pname{font-weight:700; font-size:13px;}
   .payroll-row .pmeta{font-size:11px; color:var(--text-muted); margin-top:2px;}
   .payroll-row .pamt{font-family:'Manrope',sans-serif; font-weight:800; font-size:15px; font-variant-numeric:tabular-nums; white-space:nowrap;}
+  .past-week{border:1px solid var(--border); border-radius:14px; margin-bottom:8px; overflow:hidden; background:var(--surface);}
+  .past-head{width:100%; display:flex; justify-content:space-between; align-items:center; gap:10px; padding:12px 14px; background:var(--surface-2); border:none; color:var(--text); cursor:pointer; text-align:left; font-family:inherit;}
+  .past-head:focus-visible{outline:2px solid var(--focus); outline-offset:-2px;}
+  .past-range{font-weight:700; font-size:13px;}
+  .past-meta{font-size:11px; color:var(--text-muted); margin-top:2px;}
+  .past-right{display:flex; align-items:center; gap:8px;}
+  .past-total{font-family:'Manrope',sans-serif; font-weight:800; font-size:15px; font-variant-numeric:tabular-nums; white-space:nowrap;}
+  .past-chev{transition:transform .15s; color:var(--text-muted);}
+  .past-week.open .past-chev{transform:rotate(180deg);}
+  .past-body{padding:8px 10px 10px;}
+  .past-body .payroll-list{margin-bottom:0;}
+  .more-btn{width:100%; padding:10px; border-radius:12px; border:1px dashed var(--border); background:transparent; color:var(--text-muted); font-weight:600; font-size:12.5px; cursor:pointer; font-family:inherit; margin-bottom:6px;}
+  .more-btn:hover{background:var(--surface-2); color:var(--text);}
 
   .table-wrap{overflow-x:auto; border:1px solid var(--border); border-radius:14px;}
   table{width:100%; border-collapse:collapse; font-size:12.4px; min-width:540px;}
@@ -359,6 +372,7 @@
     view: "checkin", menuOpen: false, workers: [], records: [], adminPin: "1111", adminUnlocked: false,
     lockInput: "", lockErr: "", toast: null, pinInput: "", pinErr: false,
     histWorker: "all", histRange: "today", addName: "", addPin: "", addErr: "",
+    pastOpen: {}, pastShown: 8,
     revealed: {}, newAdminPin: "", editingWorkerId: null, editDraft: null,
     checkinMode: "pin", faceReady: false, faceLoading: true, faceError: "",
     faceScanning: false, faceScanMsg: "", recognizedWorker: null, enrollScanning: false
@@ -491,12 +505,24 @@
       render();
     });
   }
+  // Supabase devuelve máx. 1000 filas por consulta: se pide por páginas para tener todo el historial.
+  var PAGE = 1000, MAX_PAGES = 20, fetchingRecords = false;
   function fetchRecords(){
-    sb.from("records").select("*").order("ts", {ascending:false}).limit(1000).then(function(res){
-      if(res.error){ console.error(res.error); return; }
-      state.records = (res.data||[]).map(mapRecordRow);
-      render();
-    });
+    if(fetchingRecords) return;
+    fetchingRecords = true;
+    var all = [];
+    function page(i){
+      sb.from("records").select("*").order("ts", {ascending:false}).range(i*PAGE, i*PAGE+PAGE-1).then(function(res){
+        if(res.error){ console.error(res.error); fetchingRecords = false; return; }
+        var data = res.data || [];
+        all = all.concat(data);
+        if(data.length === PAGE && i+1 < MAX_PAGES){ page(i+1); return; }
+        state.records = all.map(mapRecordRow);
+        fetchingRecords = false;
+        render();
+      }, function(){ fetchingRecords = false; });
+    }
+    page(0);
   }
   function fetchSettings(){
     sb.from("settings").select("*").eq("id","main").maybeSingle().then(function(res){
@@ -827,6 +853,8 @@
       '<div class="section-sub">'+weekLabel+' (viernes a jueves)</div>'+
       payrollHtml+
 
+      renderPastPayrolls(workers, curWeekStart)+
+
       '<div class="section-title">Registros</div>'+
       '<div class="filters">'+
         '<select id="histWorker">'+workerOpts+'</select>'+
@@ -842,6 +870,55 @@
         : '<div class="empty-state">No hay registros en este periodo.</div>')+
       '<div class="hint">La columna Nómina es acumulada: en cada turno muestra el pago correspondiente a las horas trabajadas hasta ese punto de la semana actual (regla de 3 contra las horas programadas).</div>'+
     '</div>';
+  }
+
+  // ---------- nóminas de semanas anteriores ----------
+  function pastWeekStarts(curWeekStart){
+    var curKey = payWeekKeyOf(curWeekStart), seen = {}, list = [];
+    getRecords().forEach(function(r){
+      if(state.histWorker!=="all" && r.workerId!==state.histWorker) return;
+      var ws = payWeekStart(r.ts), k = payWeekKeyOf(ws);
+      if(k===curKey || ws > curWeekStart || seen[k]) return;
+      seen[k] = true; list.push(ws);
+    });
+    return list.sort(function(a,b){ return b-a; });
+  }
+  function renderPastPayrolls(workers, curWeekStart){
+    var ws = state.histWorker==="all" ? workers : workers.filter(function(w){ return w.id===state.histWorker; });
+    var starts = pastWeekStarts(curWeekStart);
+    var head = '<div class="section-title">Nóminas anteriores</div>';
+    if(!starts.length) return head + '<div class="empty-state" style="padding:16px">Todavía no hay semanas anteriores con registros.</div>';
+    var anyOpen = Object.keys(state.pastOpen).length > 0;
+    var cards = starts.slice(0, state.pastShown).map(function(start, idx){
+      var key = payWeekKeyOf(start);
+      var end = new Date(start); end.setDate(end.getDate()+6);
+      var rows = computeWeeklyPayroll(getRecords(), ws, start).filter(function(p){ return p.horas > 0; });
+      var total = rows.reduce(function(s,p){ return s + (p.nomina||0); }, 0);
+      var horas = rows.reduce(function(s,p){ return s + p.horas; }, 0);
+      var missing = rows.some(function(p){ return p.nomina==null; });
+      var open = anyOpen ? !!state.pastOpen[key] : idx===0;
+      var body = "";
+      if(open){
+        body = '<div class="past-body"><div class="payroll-list">' + rows.map(function(p){
+          return '<div class="payroll-row"><div><div class="pname">'+esc(p.name)+'</div>'+
+            '<div class="pmeta">'+fmtHours(p.horas)+' de '+fmtHours(p.horasProg)+' programadas · salario '+fmtMoney(p.salario)+'/sem</div></div>'+
+            '<div class="pamt">'+fmtMoney(p.nomina)+'</div></div>';
+        }).join('') + '</div>' +
+        (missing ? '<div class="hint" style="color:var(--red-dark)">Algún trabajador no tiene salario u horario definido, por eso aparece sin monto.</div>' : '') +
+        '</div>';
+      }
+      return '<div class="past-week'+(open?' open':'')+'">'+
+        '<button class="past-head" data-pastweek="'+esc(key)+'" aria-expanded="'+(open?'true':'false')+'">'+
+          '<div><div class="past-range">'+fmtDate(start.toISOString())+' – '+fmtDate(end.toISOString())+' '+end.getFullYear()+'</div>'+
+          '<div class="past-meta">'+fmtHours(horas)+' · '+rows.length+' trabajador(es)</div></div>'+
+          '<div class="past-right"><div class="past-total">'+fmtMoney(total)+'</div>'+
+          '<svg class="past-chev" width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>'+
+        '</button>'+body+
+      '</div>';
+    }).join('');
+    var more = starts.length > state.pastShown ? '<button class="more-btn" id="pastMoreBtn">Ver semanas más antiguas ('+(starts.length-state.pastShown)+')</button>' : '';
+    return head + '<div class="section-sub">Toca una semana para ver el detalle por trabajador'+(state.histWorker!=="all"?' (filtrado por trabajador)':'')+'</div>' + cards + more +
+      '<div class="hint" style="margin-bottom:6px">Se calcula con el salario y horario que cada trabajador tiene hoy.</div>';
   }
 
   function renderScheduleEditor(){
@@ -970,9 +1047,20 @@
       var hb = document.getElementById("backBtn");
       if(hb) hb.addEventListener("click", function(){ state.view="checkin"; render(); });
       var hw = document.getElementById("histWorker");
-      if(hw) hw.addEventListener("change", function(e){ state.histWorker=e.target.value; render(); });
+      if(hw) hw.addEventListener("change", function(e){ state.histWorker=e.target.value; state.pastOpen={}; render(); });
       var hr = document.getElementById("histRange");
       if(hr) hr.addEventListener("change", function(e){ state.histRange=e.target.value; render(); });
+      var heads = document.querySelectorAll("[data-pastweek]");
+      Array.prototype.forEach.call(heads, function(h){
+        h.addEventListener("click", function(){
+          if(!Object.keys(state.pastOpen).length && heads[0]) state.pastOpen[heads[0].getAttribute("data-pastweek")] = true;
+          var k = h.getAttribute("data-pastweek");
+          state.pastOpen[k] = !state.pastOpen[k];
+          render();
+        });
+      });
+      var pm = document.getElementById("pastMoreBtn");
+      if(pm) pm.addEventListener("click", function(){ state.pastShown += 8; render(); });
     }
     if(state.view === "trabajadores"){
       var tb = document.getElementById("backBtn");
