@@ -473,7 +473,7 @@
       if(patch.salario!==undefined) payload.salario = patch.salario;
       if(patch.schedule!==undefined) payload.schedule = patch.schedule;
       if(patch.faceDescriptor!==undefined) payload.face_descriptor = patch.faceDescriptor;
-      if(patch.foto!==undefined) payload.foto = patch.foto;
+      if(patch.foto!==undefined){ payload.foto = patch.foto; payload.foto_fecha = new Date().toISOString(); }
       if(patch.active!==undefined) payload.active = patch.active;
       sb.from("workers").update(payload).eq("id", id).then(function(){ fetchWorkers(); });
     }
@@ -494,7 +494,7 @@
 
   // ---------- Supabase fetch + realtime ----------
   function mapWorkerRow(r){
-    return { id:r.id, name:r.name, pin:r.pin, active:r.active, salario:Number(r.salario)||0, schedule: r.schedule || defaultSchedule(), faceDescriptor: r.face_descriptor || null, createdAt:r.created_at };
+    return { id:r.id, name:r.name, pin:r.pin, active:r.active, salario:Number(r.salario)||0, schedule: r.schedule || defaultSchedule(), faceDescriptor: r.face_descriptor || null, fotoFecha: r.foto_fecha || null, createdAt:r.created_at };
   }
   function mapRecordRow(r){
     return { id:r.id, workerId:r.worker_id, workerName:r.worker_name, type:r.type, ts:r.ts };
@@ -619,6 +619,7 @@
       .withFaceLandmarks().withFaceDescriptor().then(function(det){
         if(!det){ setTimeout(function(){ attemptDetect(videoEl, tries+1); }, 450); return; }
         var match = bestFaceMatch(det.descriptor);
+        if(match) actualizarFotoMensual(match, videoEl, det.detection && det.detection.box); // antes de apagar la cámara
         stopStreamOn("faceVideo");
         state.faceScanning = false;
         if(match){ state.recognizedWorker = match; }
@@ -662,6 +663,20 @@
       return c.toDataURL("image/jpeg", 0.82);
     }catch(e){ return null; }
   }
+  // La foto se renueva como máximo 1 vez por mes (para mantener actualizada la foto en Genesis)
+  var FOTO_DIAS = 30;
+  function fotoVencida(w){
+    if(!w || !w.fotoFecha) return true;
+    return (Date.now() - new Date(w.fotoFecha).getTime()) >= FOTO_DIAS * 86400000;
+  }
+  function actualizarFotoMensual(w, videoEl, box){
+    if(!useSupabase || !fotoVencida(w)) return;
+    var foto = capturarFotoRostro(videoEl, box);
+    if(!foto) return;
+    var ahora = new Date().toISOString();
+    w.fotoFecha = ahora; // evita capturas repetidas mientras se recarga la lista
+    sb.from("workers").update({ foto: foto, foto_fecha: ahora }).eq("id", w.id).then(function(){ fetchWorkers(); });
+  }
   function attemptEnrollDetect(videoEl, tries){
     if(tries >= 8){
       stopStreamOn("enrollVideo");
@@ -678,7 +693,7 @@
         state.enrollScanning = false;
         if(state.editDraft){
           state.editDraft.faceDescriptor = Array.from(det.descriptor);
-          if(foto) state.editDraft.foto = foto;
+          if(foto && state.editDraft.permitirFoto) state.editDraft.foto = foto;
         }
         render();
       }).catch(function(){ setTimeout(function(){ attemptEnrollDetect(videoEl, tries+1); }, 450); });
@@ -1127,7 +1142,7 @@
           var w = getWorkers().find(function(x){ return x.id===id; });
           if(!w) return;
           state.editingWorkerId = id;
-          state.editDraft = { salario: w.salario || 0, schedule: cloneSchedule(w.schedule), faceDescriptor: w.faceDescriptor || null };
+          state.editDraft = { salario: w.salario || 0, schedule: cloneSchedule(w.schedule), faceDescriptor: w.faceDescriptor || null, permitirFoto: fotoVencida(w) };
           render();
         });
       });
