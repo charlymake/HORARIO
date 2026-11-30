@@ -473,6 +473,7 @@
       if(patch.salario!==undefined) payload.salario = patch.salario;
       if(patch.schedule!==undefined) payload.schedule = patch.schedule;
       if(patch.faceDescriptor!==undefined) payload.face_descriptor = patch.faceDescriptor;
+      if(patch.foto!==undefined) payload.foto = patch.foto;
       if(patch.active!==undefined) payload.active = patch.active;
       sb.from("workers").update(payload).eq("id", id).then(function(){ fetchWorkers(); });
     }
@@ -642,6 +643,25 @@
     });
   }
 
+  // Foto del rostro al registrarlo: recorte cuadrado de 320 px (JPEG) que Genesis usa como foto del empleado
+  function capturarFotoRostro(videoEl, box){
+    try{
+      var vw = videoEl.videoWidth, vh = videoEl.videoHeight;
+      if(!vw || !vh) return null;
+      var lado, cx, cy;
+      if(box && box.width){
+        lado = Math.max(box.width, box.height) * 2.0;
+        cx = box.x + box.width/2; cy = box.y + box.height/2 + box.height*0.12;
+      } else { lado = Math.min(vw, vh); cx = vw/2; cy = vh/2; }
+      lado = Math.min(lado, vw, vh);
+      var sx = Math.max(0, Math.min(vw - lado, cx - lado/2)), sy = Math.max(0, Math.min(vh - lado, cy - lado/2));
+      var L = 320, c = document.createElement("canvas"); c.width = c.height = L;
+      var g = c.getContext("2d");
+      g.translate(L, 0); g.scale(-1, 1); // igual que se ve en pantalla (efecto espejo)
+      g.drawImage(videoEl, sx, sy, lado, lado, 0, 0, L, L);
+      return c.toDataURL("image/jpeg", 0.82);
+    }catch(e){ return null; }
+  }
   function attemptEnrollDetect(videoEl, tries){
     if(tries >= 8){
       stopStreamOn("enrollVideo");
@@ -653,9 +673,13 @@
     faceapi.detectSingleFace(videoEl, new faceapi.TinyFaceDetectorOptions())
       .withFaceLandmarks().withFaceDescriptor().then(function(det){
         if(!det){ setTimeout(function(){ attemptEnrollDetect(videoEl, tries+1); }, 450); return; }
+        var foto = capturarFotoRostro(videoEl, det.detection && det.detection.box); // antes de apagar la cámara
         stopStreamOn("enrollVideo");
         state.enrollScanning = false;
-        if(state.editDraft) state.editDraft.faceDescriptor = Array.from(det.descriptor);
+        if(state.editDraft){
+          state.editDraft.faceDescriptor = Array.from(det.descriptor);
+          if(foto) state.editDraft.foto = foto;
+        }
         render();
       }).catch(function(){ setTimeout(function(){ attemptEnrollDetect(videoEl, tries+1); }, 450); });
   }
@@ -1130,7 +1154,7 @@
         var id = state.editingWorkerId;
         var salario = parseFloat(state.editDraft.salario);
         if(isNaN(salario) || salario<0) salario = 0;
-        updateWorker(id, {salario:salario, schedule: state.editDraft.schedule, faceDescriptor: state.editDraft.faceDescriptor || null});
+        updateWorker(id, Object.assign({salario:salario, schedule: state.editDraft.schedule, faceDescriptor: state.editDraft.faceDescriptor || null}, state.editDraft.foto ? {foto: state.editDraft.foto} : {}));
         state.editingWorkerId = null; state.editDraft = null;
         render();
       });
